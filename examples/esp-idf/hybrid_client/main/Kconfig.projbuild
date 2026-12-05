@@ -1,0 +1,26 @@
+menu "pqembed hybrid client"
+
+    config PQ_SERVER_HOST
+        string "TLS server host"
+        default "10.0.2.2"
+        help
+            IP address of the TLS 1.3 server. 10.0.2.2 is the host machine
+            when running under QEMU. The server's certificate must be for
+            "localhost" and signed by main/test_ca.pem (test/esp-idf/server.crt).
+
+    config PQ_SERVER_PORT
+        int "TLS server port"
+        default 4433
+        help
+            A server that accepts X25519, X25519MLKEM768, P-256 and
+            SecP256r1MLKEM768.
+
+    config PQ_SERVER_PORT_HYBRID_ONLY
+        int "TLS server port, X25519MLKEM768 only"
+        default 4434
+        help
+            A server that accepts only X25519MLKEM768. The esp-tls test
+            connects here with default settings, to show that esp-tls
+            negotiates the hybrid group without any code changes.
+
+endmenu

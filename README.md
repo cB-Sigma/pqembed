@@ -28,7 +28,7 @@ the field when that happens.
 | Target | State |
 |---|---|
 | Mbed TLS 3.6 LTS (patch) | Works. Tested as below. |
-| ESP-IDF 5.x component | Next |
+| ESP-IDF 5.x (ESP32 family) | Works. Tested on an emulated ESP32 (QEMU). |
 | Zephyr module | Next |
 | Mbed TLS 4.x | Next |
 | ML-DSA certificates | After v1 |
@@ -56,6 +56,44 @@ the field when that happens.
 With the option on, Mbed TLS offers X25519MLKEM768 first by default. A server
 that doesn't support it answers with a HelloRetryRequest and the handshake
 falls back to X25519, at the cost of one round trip.
+
+## Cost on an ESP32
+
+Measured on ESP-IDF 5.5.6 with the example in `examples/esp-idf/hybrid_client`,
+same firmware with the option on and off:
+
+| | X25519 | X25519MLKEM768 | Difference |
+|---|---|---|---|
+| Peak heap per connection | 31.8 KB | 41.7 KB | +9.7 KB, during the handshake only |
+| Task stack for the handshake | 4.8 KB | 5.4 KB | +0.6 KB |
+| Flash, `-Os` | | | +15.8 KB |
+| Flash, `-Og` (ESP-IDF default) | | | +18.2 KB |
+
+Handshakes with certificate verification. Peak heap includes Mbed TLS's
+16 KB record buffers. ML-KEM's own memory is freed as soon as the handshake has
+its shared secret.
+
+## Use with ESP-IDF 5.x
+
+```sh
+cd your-project
+path/to/pqembed/scripts/make-idf-component.sh "$IDF_PATH" components
+```
+
+This copies ESP-IDF's own `mbedtls` component into your project's
+`components/`, patches it, and adds a menuconfig option. ESP-IDF uses a project
+component in place of its own with the same name, so nothing in ESP-IDF
+changes. Then enable TLS 1.3, which ESP-IDF leaves off by default:
+
+```
+CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
+CONFIG_MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM=y
+```
+
+(menuconfig: Component config > mbedTLS > TLS 1.3 related configurations.)
+esp-tls, and so esp_http_client and MQTT, then offer X25519MLKEM768 first with
+no code changes: CI checks this by connecting with an unconfigured esp-tls to a
+server that accepts nothing else. See `examples/esp-idf/hybrid_client` for a complete project.
 
 ## Use with Mbed TLS 3.6
 
@@ -97,6 +135,10 @@ Every push runs, in CI:
   built with CMake and make at `-Werror`.
 - **Mbed TLS's `ssl-opt.sh`**, with 16 new tests: every group, HelloRetryRequest
   in both directions, and OpenSSL 3.5 as client and server.
+- **ESP32**: the example firmware is built with ESP-IDF 5.5 and run in
+  Espressif's QEMU, where it completes verified handshakes with OpenSSL 3.5
+  for X25519, X25519MLKEM768, P-256 and SecP256r1MLKEM768, and connects with
+  default esp-tls settings to a server that accepts only X25519MLKEM768.
 - **Interop** (`test/interop/run.sh`): patched Mbed TLS as client and as server
   against Go's `crypto/tls` and OpenSSL 3.5, for every group each supports,
   plus HelloRetryRequest and default settings. A test passes only if the
@@ -111,7 +153,9 @@ third_party/mlkem-native/    mlkem-native v2.1.0, unmodified
 mbedtls/3.6/pqembed.patch    the Mbed TLS 3.6 patch
 mbedtls/3rdparty/            how Mbed TLS builds pqembed (CMake and make)
 scripts/patch-mbedtls.sh     applies the patch and copies pqembed into the tree
-test/                        cross-checks and interop tests
+scripts/make-idf-component.sh  makes the ESP-IDF mbedtls component
+examples/esp-idf/            ESP32 example
+test/                        cross-checks, interop and QEMU tests
 ```
 
 ## Licence
