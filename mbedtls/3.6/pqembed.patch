@@ -1,0 +1,1161 @@
+diff --git a/3rdparty/CMakeLists.txt b/3rdparty/CMakeLists.txt
+index fa149bd..ff11e77 100644
+--- a/3rdparty/CMakeLists.txt
++++ b/3rdparty/CMakeLists.txt
+@@ -1,2 +1,6 @@
+ add_subdirectory(everest)
+ add_subdirectory(p256-m)
++# pqembed (ML-KEM for MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM), when present
++if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/pqembed/CMakeLists.txt)
++    add_subdirectory(pqembed)
++endif()
+diff --git a/3rdparty/Makefile.inc b/3rdparty/Makefile.inc
+index 70f316b..5c86423 100644
+--- a/3rdparty/Makefile.inc
++++ b/3rdparty/Makefile.inc
+@@ -1,3 +1,4 @@
+ THIRDPARTY_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+ include $(THIRDPARTY_DIR)/everest/Makefile.inc
+ include $(THIRDPARTY_DIR)/p256-m/Makefile.inc
++-include $(THIRDPARTY_DIR)/pqembed/Makefile.inc
+diff --git a/include/mbedtls/check_config.h b/include/mbedtls/check_config.h
+index aec5050..37d2be0 100644
+--- a/include/mbedtls/check_config.h
++++ b/include/mbedtls/check_config.h
+@@ -820,6 +820,14 @@
+ #error "MBEDTLS_SSL_PROTO_TLS1_3 defined, but not all prerequisites"
+ #endif
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM) &&                       \
++    (!defined(MBEDTLS_SSL_PROTO_TLS1_3) ||                            \
++    (!defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED) &&  \
++    !defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED)) || \
++    !defined(PSA_WANT_ALG_ECDH))
++#error "MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM defined, but not all prerequisites"
++#endif
++
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED)
+ #if !( (defined(PSA_WANT_ALG_ECDH) || defined(PSA_WANT_ALG_FFDH)) && \
+        defined(MBEDTLS_X509_CRT_PARSE_C) && \
+diff --git a/include/mbedtls/mbedtls_config.h b/include/mbedtls/mbedtls_config.h
+index 6df0ba3..353006a 100644
+--- a/include/mbedtls/mbedtls_config.h
++++ b/include/mbedtls/mbedtls_config.h
+@@ -1929,6 +1929,25 @@
+  */
+ #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED
+ 
++/**
++ * \def MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++ *
++ * Enable the hybrid post-quantum key exchange groups of
++ * draft-ietf-tls-ecdhe-mlkem in TLS 1.3: X25519MLKEM768 (0x11EC),
++ * SecP256r1MLKEM768 (0x11EB) and SecP384r1MLKEM1024 (0x11ED). ML-KEM comes
++ * from pqembed (mlkem-native). X25519MLKEM768 is then offered first by
++ * default, as browsers and OpenSSL 3.5 do.
++ *
++ * A ClientHello grows by about 1.2 KB, so MBEDTLS_SSL_OUT_CONTENT_LEN must be
++ * at least 2048 on a client, and MBEDTLS_SSL_IN_CONTENT_LEN at least 2048 on
++ * a server. Handshakes need about 6 KB of extra heap, briefly.
++ *
++ * Requires: MBEDTLS_SSL_PROTO_TLS1_3,
++ *           MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED,
++ *           PSA_WANT_ALG_ECDH
++ */
++//#define MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++
+ /**
+  * \def MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+  *
+@@ -3266,7 +3285,7 @@
+  *
+  * Requires: MBEDTLS_PKCS7_C
+  */
+-// #define MBEDTLS_PKCS7_ALLOW_WEAK_SIGNATURES
++//#define MBEDTLS_PKCS7_ALLOW_WEAK_SIGNATURES
+ 
+ /**
+  * \def MBEDTLS_PKCS12_C
+diff --git a/include/mbedtls/ssl.h b/include/mbedtls/ssl.h
+index 9578699..7b0bd08 100644
+--- a/include/mbedtls/ssl.h
++++ b/include/mbedtls/ssl.h
+@@ -246,6 +246,11 @@
+ #define MBEDTLS_SSL_IANA_TLS_GROUP_BP512R1       0x001C
+ #define MBEDTLS_SSL_IANA_TLS_GROUP_X25519        0x001D
+ #define MBEDTLS_SSL_IANA_TLS_GROUP_X448          0x001E
++/* Hybrid ML-KEM groups, draft-ietf-tls-ecdhe-mlkem
++ * (MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM) */
++#define MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1MLKEM768  0x11EB
++#define MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768     0x11EC
++#define MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1MLKEM1024 0x11ED
+ /* Finite Field Groups (DHE) */
+ #define MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE2048     0x0100
+ #define MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE3072     0x0101
+diff --git a/library/CMakeLists.txt b/library/CMakeLists.txt
+index f87605b..e2392fa 100644
+--- a/library/CMakeLists.txt
++++ b/library/CMakeLists.txt
+@@ -125,6 +125,7 @@ set(src_tls
+     ssl_tls13_server.c
+     ssl_tls13_client.c
+     ssl_tls13_generic.c
++    ssl_tls13_hybrid.c
+ )
+ 
+ if(GEN_FILES)
+@@ -280,6 +281,7 @@ endif()
+ 
+ set(p256m_target "${MBEDTLS_TARGET_PREFIX}p256m")
+ set(everest_target "${MBEDTLS_TARGET_PREFIX}everest")
++set(pqembed_target "${MBEDTLS_TARGET_PREFIX}pqembed")
+ 
+ if(USE_STATIC_MBEDTLS_LIBRARY)
+     add_library(${mbedcrypto_static_target} STATIC ${src_crypto})
+@@ -294,6 +296,10 @@ if(USE_STATIC_MBEDTLS_LIBRARY)
+         target_link_libraries(${mbedcrypto_static_target} PUBLIC ${p256m_target})
+     endif()
+ 
++    if(TARGET ${pqembed_target})
++        target_link_libraries(${mbedcrypto_static_target} PUBLIC ${pqembed_target})
++    endif()
++
+     add_library(${mbedx509_static_target} STATIC ${src_x509})
+     set_target_properties(${mbedx509_static_target} PROPERTIES OUTPUT_NAME mbedx509)
+     target_link_libraries(${mbedx509_static_target} PUBLIC ${libs} ${mbedcrypto_static_target})
+@@ -324,6 +330,10 @@ if(USE_SHARED_MBEDTLS_LIBRARY)
+         target_link_libraries(${mbedcrypto_target} PUBLIC ${p256m_target})
+     endif()
+ 
++    if(TARGET ${pqembed_target})
++        target_link_libraries(${mbedcrypto_target} PUBLIC ${pqembed_target})
++    endif()
++
+     add_library(${mbedx509_target} SHARED ${src_x509})
+     set_target_properties(${mbedx509_target} PROPERTIES VERSION 3.6.8 SOVERSION 7)
+     target_link_libraries(${mbedx509_target} PUBLIC ${libs} ${mbedcrypto_target})
+diff --git a/library/Makefile b/library/Makefile
+index 9e69a6d..2b6a88c 100644
+--- a/library/Makefile
++++ b/library/Makefile
+@@ -221,6 +221,7 @@ OBJS_TLS= \
+ 	  ssl_tls13_client.o \
+ 	  ssl_tls13_server.o \
+ 	  ssl_tls13_generic.o \
++	  ssl_tls13_hybrid.o \
+ 	  # This line is intentionally left blank
+ 
+ .SILENT:
+diff --git a/library/ssl_client.c b/library/ssl_client.c
+index fb5fe57..72ee564 100644
+--- a/library/ssl_client.c
++++ b/library/ssl_client.c
+@@ -266,6 +266,12 @@ static int ssl_write_supported_groups_ext(mbedtls_ssl_context *ssl,
+             if (mbedtls_ssl_tls13_named_group_is_ffdh(*group_list)) {
+                 propose_group = 1;
+             }
++#endif
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++            if (mbedtls_ssl_tls13_named_group_is_hybrid(*group_list) &&
++                mbedtls_ssl_tls13_hybrid_is_supported(*group_list)) {
++                propose_group = 1;
++            }
+ #endif
+         }
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED */
+diff --git a/library/ssl_debug_helpers_generated.c b/library/ssl_debug_helpers_generated.c
+index 808fce7..3c207b3 100644
+--- a/library/ssl_debug_helpers_generated.c
++++ b/library/ssl_debug_helpers_generated.c
+@@ -48,6 +48,12 @@ const char *mbedtls_ssl_named_group_to_str( uint16_t in )
+         return "x25519";
+     case MBEDTLS_SSL_IANA_TLS_GROUP_X448:
+         return "x448";
++    case MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1MLKEM768:
++        return "secp256r1mlkem768";
++    case MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768:
++        return "x25519mlkem768";
++    case MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1MLKEM1024:
++        return "secp384r1mlkem1024";
+     case MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE2048:
+         return "ffdhe2048";
+     case MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE3072:
+diff --git a/library/ssl_misc.h b/library/ssl_misc.h
+index f059404..c8c1208 100644
+--- a/library/ssl_misc.h
++++ b/library/ssl_misc.h
+@@ -919,6 +919,16 @@ struct mbedtls_ssl_handshake_params {
+     size_t xxdh_psa_peerkey_len;
+ #endif /* MBEDTLS_KEY_EXCHANGE_SOME_XXDH_PSA_ANY_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    /* ML-KEM half of a hybrid group; the ECDH half uses xxdh_psa_*.
++     * Client: our decapsulation key until the ServerHello arrives.
++     * Server: the client's encapsulation key until we write ServerHello. */
++    unsigned char *hybrid_mlkem_key;
++    size_t hybrid_mlkem_key_len;
++    unsigned char hybrid_mlkem_ss[32];
++    uint8_t hybrid_mlkem_ss_ready;
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
++
+ #if defined(MBEDTLS_KEY_EXCHANGE_ECJPAKE_ENABLED)
+ #if defined(MBEDTLS_USE_PSA_CRYPTO)
+     psa_pake_operation_t psa_pake_ctx;        /*!< EC J-PAKE key exchange */
+@@ -2534,6 +2544,24 @@ static inline int mbedtls_ssl_tls13_named_group_is_ffdh(uint16_t named_group)
+            named_group <= MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE8192;
+ }
+ 
++/* Hybrid ML-KEM groups (draft-ietf-tls-ecdhe-mlkem). Always 0 unless
++ * MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM is enabled. */
++static inline int mbedtls_ssl_tls13_named_group_is_hybrid(uint16_t named_group)
++{
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    return named_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768     ||
++           named_group == MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1MLKEM768  ||
++           named_group == MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1MLKEM1024;
++#else
++    (void) named_group;
++    return 0;
++#endif
++}
++
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++int mbedtls_ssl_tls13_hybrid_is_supported(uint16_t group);
++#endif
++
+ static inline int mbedtls_ssl_named_group_is_offered(
+     const mbedtls_ssl_context *ssl, uint16_t named_group)
+ {
+@@ -2567,6 +2595,11 @@ static inline int mbedtls_ssl_named_group_is_supported(uint16_t named_group)
+         return 1;
+     }
+ #endif
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    if (mbedtls_ssl_tls13_named_group_is_hybrid(named_group)) {
++        return mbedtls_ssl_tls13_hybrid_is_supported(named_group);
++    }
++#endif
+ #if !defined(PSA_WANT_ALG_ECDH) && !defined(PSA_WANT_ALG_FFDH)
+     (void) named_group;
+ #endif
+diff --git a/library/ssl_tls.c b/library/ssl_tls.c
+index 5a0c829..76fc326 100644
+--- a/library/ssl_tls.c
++++ b/library/ssl_tls.c
+@@ -20,6 +20,7 @@
+ #include "ssl_debug_helpers.h"
+ #include "ssl_misc.h"
+ #include "ssl_tls13_keys.h"
++#include "ssl_tls13_hybrid.h"
+ 
+ #include "debug_internal.h"
+ #include "mbedtls/error.h"
+@@ -5049,6 +5050,10 @@ void mbedtls_ssl_handshake_free(mbedtls_ssl_context *ssl)
+     }
+ #endif /* MBEDTLS_KEY_EXCHANGE_SOME_XXDH_PSA_ANY_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    mbedtls_ssl_tls13_hybrid_free(handshake);
++#endif
++
+ #if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+     mbedtls_ssl_transform_free(handshake->transform_handshake);
+     mbedtls_free(handshake->transform_handshake);
+@@ -5769,6 +5774,9 @@ void mbedtls_ssl_config_init(mbedtls_ssl_config *conf)
+  * about this list.
+  */
+ static const uint16_t ssl_preset_default_groups[] = {
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM) && defined(MBEDTLS_ECP_HAVE_CURVE25519)
++    MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768,
++#endif
+ #if defined(MBEDTLS_ECP_HAVE_CURVE25519)
+     MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
+ #endif
+diff --git a/library/ssl_tls13_client.c b/library/ssl_tls13_client.c
+index 31a26c2..4d835d4 100644
+--- a/library/ssl_tls13_client.c
++++ b/library/ssl_tls13_client.c
+@@ -19,6 +19,7 @@
+ #include "ssl_client.h"
+ #include "ssl_tls13_keys.h"
+ #include "ssl_debug_helpers.h"
++#include "ssl_tls13_hybrid.h"
+ #include "mbedtls/psa_util.h"
+ 
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED)
+@@ -182,10 +183,15 @@ static int ssl_tls13_reset_key_share(mbedtls_ssl_context *ssl)
+ 
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED)
+     if (mbedtls_ssl_tls13_named_group_is_ecdhe(group_id) ||
+-        mbedtls_ssl_tls13_named_group_is_ffdh(group_id)) {
++        mbedtls_ssl_tls13_named_group_is_ffdh(group_id) ||
++        mbedtls_ssl_tls13_named_group_is_hybrid(group_id)) {
+         int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+         psa_status_t status = PSA_ERROR_CORRUPTION_DETECTED;
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++        mbedtls_ssl_tls13_hybrid_free(ssl->handshake);
++#endif
++
+         /* Destroy generated private key. */
+         status = psa_destroy_key(ssl->handshake->xxdh_psa_privkey);
+         if (status != PSA_SUCCESS) {
+@@ -226,6 +232,13 @@ static int ssl_tls13_get_default_group_id(mbedtls_ssl_context *ssl,
+     }
+ 
+     for (; *group_list != 0; group_list++) {
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++        if (mbedtls_ssl_tls13_named_group_is_hybrid(*group_list) &&
++            mbedtls_ssl_tls13_hybrid_is_supported(*group_list)) {
++            *group_id = *group_list;
++            return 0;
++        }
++#endif
+ #if defined(PSA_WANT_ALG_ECDH)
+         if ((mbedtls_ssl_get_psa_curve_info_from_tls_id(
+                  *group_list, NULL, NULL) == PSA_SUCCESS) &&
+@@ -289,7 +302,8 @@ static int ssl_tls13_write_key_share_ext(mbedtls_ssl_context *ssl,
+     /* HRR could already have requested something else. */
+     group_id = ssl->handshake->offered_group_id;
+     if (!mbedtls_ssl_tls13_named_group_is_ecdhe(group_id) &&
+-        !mbedtls_ssl_tls13_named_group_is_ffdh(group_id)) {
++        !mbedtls_ssl_tls13_named_group_is_ffdh(group_id) &&
++        !mbedtls_ssl_tls13_named_group_is_hybrid(group_id)) {
+         MBEDTLS_SSL_PROC_CHK(ssl_tls13_get_default_group_id(ssl,
+                                                             &group_id));
+     }
+@@ -331,6 +345,24 @@ static int ssl_tls13_write_key_share_ext(mbedtls_ssl_context *ssl,
+         MBEDTLS_PUT_UINT16_BE(key_exchange_len, group, 2);
+     } else
+ #endif /* PSA_WANT_ALG_ECDH || PSA_WANT_ALG_FFDH */
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    if (mbedtls_ssl_tls13_named_group_is_hybrid(group_id)) {
++        unsigned char *group = p;
++        size_t key_exchange_len = 0;
++
++        MBEDTLS_SSL_CHK_BUF_PTR(p, end, 4);
++        p += 4;
++        ret = mbedtls_ssl_tls13_hybrid_write_client_share(
++            ssl, group_id, p, end, &key_exchange_len);
++        if (ret != 0) {
++            MBEDTLS_SSL_DEBUG_MSG(1, ("client hello: failed generating hybrid key share"));
++            return ret;
++        }
++        p += key_exchange_len;
++        MBEDTLS_PUT_UINT16_BE(group_id, group, 0);
++        MBEDTLS_PUT_UINT16_BE(key_exchange_len, group, 2);
++    } else
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+     if (0 /* other KEMs? */) {
+         /* Do something */
+     } else {
+@@ -410,6 +442,15 @@ static int ssl_tls13_parse_hrr_key_share_ext(mbedtls_ssl_context *ssl,
+         if (*group_list != selected_group) {
+             continue;
+         }
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++        if (mbedtls_ssl_tls13_named_group_is_hybrid(*group_list)) {
++            if (!mbedtls_ssl_tls13_hybrid_is_supported(*group_list)) {
++                continue;
++            }
++            found = 1;
++            break;
++        }
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+ #if defined(PSA_WANT_ALG_ECDH)
+         if (mbedtls_ssl_tls13_named_group_is_ecdhe(*group_list)) {
+             if (mbedtls_ssl_get_psa_curve_info_from_tls_id(
+@@ -507,6 +548,16 @@ static int ssl_tls13_parse_key_share_ext(mbedtls_ssl_context *ssl,
+         }
+     } else
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED */
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    if (mbedtls_ssl_tls13_named_group_is_hybrid(group)) {
++        MBEDTLS_SSL_DEBUG_MSG(2, ("hybrid group: %s",
++                                  mbedtls_ssl_named_group_to_str(group)));
++        ret = mbedtls_ssl_tls13_hybrid_read_server_share(ssl, group, p, end);
++        if (ret != 0) {
++            return ret;
++        }
++    } else
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+     if (0 /* other KEMs? */) {
+         /* Do something */
+     } else {
+diff --git a/library/ssl_tls13_hybrid.c b/library/ssl_tls13_hybrid.c
+new file mode 100644
+index 0000000..430b509
+--- /dev/null
++++ b/library/ssl_tls13_hybrid.c
+@@ -0,0 +1,400 @@
++/*
++ *  TLS 1.3 hybrid ML-KEM key exchange (draft-ietf-tls-ecdhe-mlkem):
++ *  X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024.
++ *
++ *  The classical half reuses Mbed TLS's PSA ECDH code (xxdh_psa_privkey,
++ *  xxdh_psa_peerkey), so the key schedule computes it as usual; this file
++ *  adds the ML-KEM half and concatenates the two shared secrets.
++ *
++ *  ML-KEM comes from pqembed (https://github.com/cB-Sigma/pqembed), which
++ *  wraps mlkem-native.
++ *
++ *  Copyright The pqembed authors
++ *  SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
++ */
++
++#include "common.h"
++
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++
++#include <string.h>
++
++#include "mbedtls/debug.h"
++#include "mbedtls/error.h"
++#include "mbedtls/platform.h"
++#include "mbedtls/platform_util.h"
++#include "psa/crypto.h"
++#include "psa_util_internal.h"
++#include "pqembed/mlkem.h"
++
++#include "ssl_misc.h"
++#include "ssl_debug_helpers.h"
++#include "ssl_tls13_hybrid.h"
++
++#define PSA_TO_MBEDTLS_ERR(status) PSA_TO_MBEDTLS_ERR_LIST(status,   \
++                                                           psa_to_ssl_errors,             \
++                                                           psa_generic_status_to_mbedtls)
++
++typedef struct {
++    uint16_t group;
++    uint16_t ecdh_group;   /* classical component */
++    uint8_t mlkem_first;   /* ML-KEM share comes before the ECDH share */
++    uint16_t mlkem_level;  /* 768 or 1024 */
++    uint16_t ek_len;
++    uint16_t dk_len;
++    uint16_t ct_len;
++    uint16_t ecdh_len;     /* public key length of the classical component */
++} hybrid_group_info;
++
++static const hybrid_group_info hybrid_groups[] = {
++    { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
++      1, 768, PQEMBED_MLKEM768_ENCAPS_KEY_BYTES, PQEMBED_MLKEM768_DECAPS_KEY_BYTES,
++      PQEMBED_MLKEM768_CIPHERTEXT_BYTES, 32 },
++    { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1MLKEM768, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
++      0, 768, PQEMBED_MLKEM768_ENCAPS_KEY_BYTES, PQEMBED_MLKEM768_DECAPS_KEY_BYTES,
++      PQEMBED_MLKEM768_CIPHERTEXT_BYTES, 65 },
++    { MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1MLKEM1024, MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
++      0, 1024, PQEMBED_MLKEM1024_ENCAPS_KEY_BYTES, PQEMBED_MLKEM1024_DECAPS_KEY_BYTES,
++      PQEMBED_MLKEM1024_CIPHERTEXT_BYTES, 97 },
++};
++
++static const hybrid_group_info *hybrid_info(uint16_t group)
++{
++    size_t i;
++    for (i = 0; i < sizeof(hybrid_groups) / sizeof(hybrid_groups[0]); i++) {
++        if (hybrid_groups[i].group == group) {
++            return &hybrid_groups[i];
++        }
++    }
++    return NULL;
++}
++
++static void *hybrid_calloc(size_t n, size_t size)
++{
++    return mbedtls_calloc(n, size);
++}
++
++static void hybrid_free(void *p)
++{
++    mbedtls_free(p);
++}
++
++static void hybrid_use_mbedtls_heap(void)
++{
++    pqembed_mlkem_set_allocator(hybrid_calloc, hybrid_free);
++}
++
++int mbedtls_ssl_tls13_hybrid_is_supported(uint16_t group)
++{
++    const hybrid_group_info *info = hybrid_info(group);
++    if (info == NULL) {
++        return 0;
++    }
++    return mbedtls_ssl_get_psa_curve_info_from_tls_id(info->ecdh_group,
++                                                      NULL, NULL) == PSA_SUCCESS;
++}
++
++static void hybrid_forget_mlkem_key(mbedtls_ssl_handshake_params *handshake)
++{
++    if (handshake->hybrid_mlkem_key != NULL) {
++        mbedtls_zeroize_and_free(handshake->hybrid_mlkem_key,
++                                 handshake->hybrid_mlkem_key_len);
++        handshake->hybrid_mlkem_key = NULL;
++        handshake->hybrid_mlkem_key_len = 0;
++    }
++}
++
++void mbedtls_ssl_tls13_hybrid_free(mbedtls_ssl_handshake_params *handshake)
++{
++    hybrid_forget_mlkem_key(handshake);
++    mbedtls_platform_zeroize(handshake->hybrid_mlkem_ss,
++                             sizeof(handshake->hybrid_mlkem_ss));
++    handshake->hybrid_mlkem_ss_ready = 0;
++}
++
++static int hybrid_random(unsigned char *out, size_t len)
++{
++    psa_status_t status = psa_generate_random(out, len);
++    if (status != PSA_SUCCESS) {
++        return PSA_TO_MBEDTLS_ERR(status);
++    }
++    return 0;
++}
++
++/*
++ * Client: ClientHello key_share entry for a hybrid group.
++ *   X25519MLKEM768:     ek || X25519 public key
++ *   SecP*MLKEM*:        ECDH public key || ek
++ * The ML-KEM decapsulation key stays in handshake->hybrid_mlkem_key.
++ */
++int mbedtls_ssl_tls13_hybrid_write_client_share(mbedtls_ssl_context *ssl,
++                                                uint16_t group,
++                                                unsigned char *buf,
++                                                unsigned char *end,
++                                                size_t *out_len)
++{
++    int ret;
++    const hybrid_group_info *info = hybrid_info(group);
++    mbedtls_ssl_handshake_params *handshake = ssl->handshake;
++    unsigned char coins[PQEMBED_MLKEM_KEYGEN_COINS_BYTES];
++    unsigned char *ek, *ecdh;
++    size_t ecdh_len = 0;
++
++    *out_len = 0;
++    if (info == NULL) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++    if ((size_t) (end - buf) < (size_t) info->ek_len + info->ecdh_len) {
++        return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
++    }
++    hybrid_use_mbedtls_heap();
++
++    ek = info->mlkem_first ? buf : buf + info->ecdh_len;
++    ecdh = info->mlkem_first ? buf + info->ek_len : buf;
++
++    ret = mbedtls_ssl_tls13_generate_and_write_xxdh_key_exchange(
++        ssl, info->ecdh_group, ecdh, ecdh + info->ecdh_len, &ecdh_len);
++    if (ret != 0) {
++        return ret;
++    }
++    if (ecdh_len != info->ecdh_len) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++
++    hybrid_forget_mlkem_key(handshake);
++    handshake->hybrid_mlkem_key = mbedtls_calloc(1, info->dk_len);
++    if (handshake->hybrid_mlkem_key == NULL) {
++        return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++    }
++    handshake->hybrid_mlkem_key_len = info->dk_len;
++
++    ret = hybrid_random(coins, sizeof(coins));
++    if (ret == 0) {
++        int rc = info->mlkem_level == 768 ?
++                 pqembed_mlkem768_keypair(ek, handshake->hybrid_mlkem_key, coins) :
++                 pqembed_mlkem1024_keypair(ek, handshake->hybrid_mlkem_key, coins);
++        if (rc != 0) {
++            ret = MBEDTLS_ERR_SSL_ALLOC_FAILED;
++        }
++    }
++    mbedtls_platform_zeroize(coins, sizeof(coins));
++    if (ret != 0) {
++        hybrid_forget_mlkem_key(handshake);
++        return ret;
++    }
++
++    MBEDTLS_SSL_DEBUG_MSG(3, ("hybrid key share: %s, ML-KEM-%u",
++                              mbedtls_ssl_named_group_to_str(group),
++                              (unsigned) info->mlkem_level));
++    *out_len = (size_t) info->ek_len + info->ecdh_len;
++    return 0;
++}
++
++static void hybrid_store_peer_ecdh(mbedtls_ssl_handshake_params *handshake,
++                                   const unsigned char *pub, size_t len)
++{
++    memcpy(handshake->xxdh_psa_peerkey, pub, len);
++    handshake->xxdh_psa_peerkey_len = len;
++    handshake->tls13_key_exchange_inputs |=
++        MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_INPUT_EPHEMERAL_PEER;
++}
++
++/*
++ * Client: ServerHello key_share for a hybrid group. buf points at the
++ * key_exchange length field. Decapsulates at once, so only the 32-byte
++ * secret is kept, and frees the decapsulation key.
++ */
++int mbedtls_ssl_tls13_hybrid_read_server_share(mbedtls_ssl_context *ssl,
++                                               uint16_t group,
++                                               const unsigned char *buf,
++                                               const unsigned char *end)
++{
++    const hybrid_group_info *info = hybrid_info(group);
++    mbedtls_ssl_handshake_params *handshake = ssl->handshake;
++    const unsigned char *p = buf, *ct, *ecdh;
++    size_t len;
++    int rc;
++
++    if (info == NULL || handshake->hybrid_mlkem_key == NULL ||
++        handshake->hybrid_mlkem_key_len != info->dk_len) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++    MBEDTLS_SSL_CHK_BUF_READ_PTR(p, end, 2);
++    len = MBEDTLS_GET_UINT16_BE(p, 0);
++    p += 2;
++    MBEDTLS_SSL_CHK_BUF_READ_PTR(p, end, len);
++    if (len != (size_t) info->ct_len + info->ecdh_len ||
++        info->ecdh_len > sizeof(handshake->xxdh_psa_peerkey)) {
++        MBEDTLS_SSL_DEBUG_MSG(1, ("Invalid hybrid key share length %u",
++                                  (unsigned) len));
++        MBEDTLS_SSL_PEND_FATAL_ALERT(MBEDTLS_SSL_ALERT_MSG_ILLEGAL_PARAMETER,
++                                     MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER);
++        return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
++    }
++    ct = info->mlkem_first ? p : p + info->ecdh_len;
++    ecdh = info->mlkem_first ? p + info->ct_len : p;
++
++    hybrid_use_mbedtls_heap();
++    rc = info->mlkem_level == 768 ?
++         pqembed_mlkem768_decaps(handshake->hybrid_mlkem_ss, ct, handshake->hybrid_mlkem_key) :
++         pqembed_mlkem1024_decaps(handshake->hybrid_mlkem_ss, ct, handshake->hybrid_mlkem_key);
++    hybrid_forget_mlkem_key(handshake);
++    if (rc != 0) {
++        return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++    }
++    handshake->hybrid_mlkem_ss_ready = 1;
++
++    hybrid_store_peer_ecdh(handshake, ecdh, info->ecdh_len);
++    return 0;
++}
++
++#if defined(MBEDTLS_SSL_SRV_C)
++/*
++ * Server: a ClientHello key_share entry for a hybrid group. buf points at
++ * the key_exchange length field. Keeps the client's encapsulation key for
++ * ssl_tls13_hybrid_write_server_share().
++ */
++int mbedtls_ssl_tls13_hybrid_read_client_share(mbedtls_ssl_context *ssl,
++                                               uint16_t group,
++                                               const unsigned char *buf,
++                                               const unsigned char *end)
++{
++    const hybrid_group_info *info = hybrid_info(group);
++    mbedtls_ssl_handshake_params *handshake = ssl->handshake;
++    const unsigned char *p = buf, *ek, *ecdh;
++    size_t len;
++
++    if (info == NULL) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++    MBEDTLS_SSL_CHK_BUF_READ_PTR(p, end, 2);
++    len = MBEDTLS_GET_UINT16_BE(p, 0);
++    p += 2;
++    MBEDTLS_SSL_CHK_BUF_READ_PTR(p, end, len);
++    if (len != (size_t) info->ek_len + info->ecdh_len ||
++        info->ecdh_len > sizeof(handshake->xxdh_psa_peerkey)) {
++        MBEDTLS_SSL_DEBUG_MSG(1, ("Invalid hybrid key share length %u",
++                                  (unsigned) len));
++        MBEDTLS_SSL_PEND_FATAL_ALERT(MBEDTLS_SSL_ALERT_MSG_ILLEGAL_PARAMETER,
++                                     MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER);
++        return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
++    }
++    ek = info->mlkem_first ? p : p + info->ecdh_len;
++    ecdh = info->mlkem_first ? p + info->ek_len : p;
++
++    hybrid_forget_mlkem_key(handshake);
++    handshake->hybrid_mlkem_key = mbedtls_calloc(1, info->ek_len);
++    if (handshake->hybrid_mlkem_key == NULL) {
++        return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++    }
++    handshake->hybrid_mlkem_key_len = info->ek_len;
++    memcpy(handshake->hybrid_mlkem_key, ek, info->ek_len);
++
++    hybrid_store_peer_ecdh(handshake, ecdh, info->ecdh_len);
++    return 0;
++}
++
++/*
++ * Server: ServerHello key_share entry. Encapsulates to the client's key
++ * (refusing a malformed one, FIPS 203 section 7.2) and generates the ECDH
++ * half.
++ *   X25519MLKEM768:     ciphertext || X25519 public key
++ *   SecP*MLKEM*:        ECDH public key || ciphertext
++ */
++int mbedtls_ssl_tls13_hybrid_write_server_share(mbedtls_ssl_context *ssl,
++                                                uint16_t group,
++                                                unsigned char *buf,
++                                                unsigned char *end,
++                                                size_t *out_len)
++{
++    int ret;
++    const hybrid_group_info *info = hybrid_info(group);
++    mbedtls_ssl_handshake_params *handshake = ssl->handshake;
++    unsigned char coins[PQEMBED_MLKEM_ENCAPS_COINS_BYTES];
++    unsigned char *ct, *ecdh;
++    size_t ecdh_len = 0;
++    int rc;
++
++    *out_len = 0;
++    if (info == NULL || handshake->hybrid_mlkem_key == NULL ||
++        handshake->hybrid_mlkem_key_len != info->ek_len) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++    if ((size_t) (end - buf) < (size_t) info->ct_len + info->ecdh_len) {
++        return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
++    }
++    ct = info->mlkem_first ? buf : buf + info->ecdh_len;
++    ecdh = info->mlkem_first ? buf + info->ct_len : buf;
++
++    hybrid_use_mbedtls_heap();
++    ret = hybrid_random(coins, sizeof(coins));
++    if (ret != 0) {
++        return ret;
++    }
++    rc = info->mlkem_level == 768 ?
++         pqembed_mlkem768_encaps(ct, handshake->hybrid_mlkem_ss,
++                                 handshake->hybrid_mlkem_key, coins) :
++         pqembed_mlkem1024_encaps(ct, handshake->hybrid_mlkem_ss,
++                                  handshake->hybrid_mlkem_key, coins);
++    mbedtls_platform_zeroize(coins, sizeof(coins));
++    hybrid_forget_mlkem_key(handshake);
++    if (rc != 0) {
++        MBEDTLS_SSL_DEBUG_MSG(1, ("Invalid ML-KEM encapsulation key"));
++        MBEDTLS_SSL_PEND_FATAL_ALERT(MBEDTLS_SSL_ALERT_MSG_ILLEGAL_PARAMETER,
++                                     MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER);
++        return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
++    }
++    handshake->hybrid_mlkem_ss_ready = 1;
++
++    ret = mbedtls_ssl_tls13_generate_and_write_xxdh_key_exchange(
++        ssl, info->ecdh_group, ecdh, ecdh + info->ecdh_len, &ecdh_len);
++    if (ret != 0) {
++        return ret;
++    }
++    if (ecdh_len != info->ecdh_len) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++
++    *out_len = (size_t) info->ct_len + info->ecdh_len;
++    return 0;
++}
++#endif /* MBEDTLS_SSL_SRV_C */
++
++/*
++ * Key schedule: *secret holds the ECDH shared secret. Replace it with the
++ * hybrid secret: ML-KEM || ECDH for X25519MLKEM768, ECDH || ML-KEM for the
++ * SecP* groups.
++ */
++int mbedtls_ssl_tls13_hybrid_combine(mbedtls_ssl_context *ssl,
++                                     unsigned char **secret,
++                                     size_t *secret_len)
++{
++    const hybrid_group_info *info = hybrid_info(ssl->handshake->offered_group_id);
++    mbedtls_ssl_handshake_params *handshake = ssl->handshake;
++    size_t ss = sizeof(handshake->hybrid_mlkem_ss);
++    unsigned char *out;
++
++    if (info == NULL || !handshake->hybrid_mlkem_ss_ready) {
++        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
++    }
++    out = mbedtls_calloc(1, *secret_len + ss);
++    if (out == NULL) {
++        return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++    }
++    if (info->mlkem_first) {
++        memcpy(out, handshake->hybrid_mlkem_ss, ss);
++        memcpy(out + ss, *secret, *secret_len);
++    } else {
++        memcpy(out, *secret, *secret_len);
++        memcpy(out + *secret_len, handshake->hybrid_mlkem_ss, ss);
++    }
++    mbedtls_zeroize_and_free(*secret, *secret_len);
++    *secret = out;
++    *secret_len += ss;
++
++    mbedtls_platform_zeroize(handshake->hybrid_mlkem_ss, ss);
++    handshake->hybrid_mlkem_ss_ready = 0;
++    return 0;
++}
++
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+diff --git a/library/ssl_tls13_hybrid.h b/library/ssl_tls13_hybrid.h
+new file mode 100644
+index 0000000..06bb83b
+--- /dev/null
++++ b/library/ssl_tls13_hybrid.h
+@@ -0,0 +1,54 @@
++/*
++ *  TLS 1.3 hybrid ML-KEM key exchange (draft-ietf-tls-ecdhe-mlkem).
++ *
++ *  Copyright The pqembed authors
++ *  SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
++ */
++#ifndef MBEDTLS_SSL_TLS13_HYBRID_H
++#define MBEDTLS_SSL_TLS13_HYBRID_H
++
++#include "mbedtls/build_info.h"
++
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++
++#include "ssl_misc.h"
++
++/* The ECDH component of the group is available. */
++int mbedtls_ssl_tls13_hybrid_is_supported(uint16_t group);
++
++MBEDTLS_CHECK_RETURN_CRITICAL
++int mbedtls_ssl_tls13_hybrid_write_client_share(mbedtls_ssl_context *ssl,
++                                                uint16_t group,
++                                                unsigned char *buf,
++                                                unsigned char *end,
++                                                size_t *out_len);
++
++MBEDTLS_CHECK_RETURN_CRITICAL
++int mbedtls_ssl_tls13_hybrid_read_server_share(mbedtls_ssl_context *ssl,
++                                               uint16_t group,
++                                               const unsigned char *buf,
++                                               const unsigned char *end);
++
++MBEDTLS_CHECK_RETURN_CRITICAL
++int mbedtls_ssl_tls13_hybrid_read_client_share(mbedtls_ssl_context *ssl,
++                                               uint16_t group,
++                                               const unsigned char *buf,
++                                               const unsigned char *end);
++
++MBEDTLS_CHECK_RETURN_CRITICAL
++int mbedtls_ssl_tls13_hybrid_write_server_share(mbedtls_ssl_context *ssl,
++                                                uint16_t group,
++                                                unsigned char *buf,
++                                                unsigned char *end,
++                                                size_t *out_len);
++
++MBEDTLS_CHECK_RETURN_CRITICAL
++int mbedtls_ssl_tls13_hybrid_combine(mbedtls_ssl_context *ssl,
++                                     unsigned char **secret,
++                                     size_t *secret_len);
++
++void mbedtls_ssl_tls13_hybrid_free(mbedtls_ssl_handshake_params *handshake);
++
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
++
++#endif /* MBEDTLS_SSL_TLS13_HYBRID_H */
+diff --git a/library/ssl_tls13_keys.c b/library/ssl_tls13_keys.c
+index de68966..d7dafcd 100644
+--- a/library/ssl_tls13_keys.c
++++ b/library/ssl_tls13_keys.c
+@@ -19,6 +19,7 @@
+ 
+ #include "ssl_misc.h"
+ #include "ssl_tls13_keys.h"
++#include "ssl_tls13_hybrid.h"
+ #include "ssl_tls13_invasive.h"
+ 
+ #include "psa/crypto.h"
+@@ -1558,11 +1559,14 @@ static int ssl_tls13_key_schedule_stage_handshake(mbedtls_ssl_context *ssl)
+      */
+     if (mbedtls_ssl_tls13_key_exchange_mode_with_ephemeral(ssl)) {
+         if (mbedtls_ssl_tls13_named_group_is_ecdhe(handshake->offered_group_id) ||
+-            mbedtls_ssl_tls13_named_group_is_ffdh(handshake->offered_group_id)) {
++            mbedtls_ssl_tls13_named_group_is_ffdh(handshake->offered_group_id) ||
++            mbedtls_ssl_tls13_named_group_is_hybrid(handshake->offered_group_id)) {
+ #if defined(PSA_WANT_ALG_ECDH) || defined(PSA_WANT_ALG_FFDH)
++            /* For a hybrid group, this computes the ECDH half; the ML-KEM
++             * half is added below. */
+             psa_algorithm_t alg =
+-                mbedtls_ssl_tls13_named_group_is_ecdhe(handshake->offered_group_id) ?
+-                PSA_ALG_ECDH : PSA_ALG_FFDH;
++                mbedtls_ssl_tls13_named_group_is_ffdh(handshake->offered_group_id) ?
++                PSA_ALG_FFDH : PSA_ALG_ECDH;
+ 
+             /* Compute ECDH shared secret. */
+             psa_status_t status = PSA_ERROR_GENERIC_ERROR;
+@@ -1599,6 +1603,17 @@ static int ssl_tls13_key_schedule_stage_handshake(mbedtls_ssl_context *ssl)
+             }
+ 
+             handshake->xxdh_psa_privkey = MBEDTLS_SVC_KEY_ID_INIT;
++
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++            if (mbedtls_ssl_tls13_named_group_is_hybrid(handshake->offered_group_id)) {
++                ret = mbedtls_ssl_tls13_hybrid_combine(ssl, &shared_secret,
++                                                       &shared_secret_len);
++                if (ret != 0) {
++                    MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_tls13_hybrid_combine", ret);
++                    goto cleanup;
++                }
++            }
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+ #endif /* PSA_WANT_ALG_ECDH || PSA_WANT_ALG_FFDH */
+         } else {
+             MBEDTLS_SSL_DEBUG_MSG(1, ("Group not supported."));
+diff --git a/library/ssl_tls13_server.c b/library/ssl_tls13_server.c
+index e7dfc67..1b11029 100644
+--- a/library/ssl_tls13_server.c
++++ b/library/ssl_tls13_server.c
+@@ -20,6 +20,7 @@
+ #include "ssl_tls13_keys.h"
+ #include "ssl_tls13_invasive.h"
+ #include "ssl_debug_helpers.h"
++#include "ssl_tls13_hybrid.h"
+ 
+ #if defined(MBEDTLS_USE_PSA_CRYPTO)
+ /* Define a local translating function to save code size by not using too many
+@@ -1040,7 +1041,20 @@ int mbedtls_ssl_tls13_parse_key_shares_ext(mbedtls_ssl_context *ssl,
+                 return ret;
+             }
+ 
+-        } else {
++        }
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++        else if (mbedtls_ssl_tls13_named_group_is_hybrid(group)) {
++            MBEDTLS_SSL_DEBUG_MSG(2, ("hybrid group: %s (%04x)",
++                                      mbedtls_ssl_named_group_to_str(group),
++                                      group));
++            ret = mbedtls_ssl_tls13_hybrid_read_client_share(
++                ssl, group, key_exchange - 2, key_exchange + key_exchange_len);
++            if (ret != 0) {
++                return ret;
++            }
++        }
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
++        else {
+             MBEDTLS_SSL_DEBUG_MSG(4, ("Unrecognized NamedGroup %u",
+                                       (unsigned) group));
+             continue;
+@@ -2283,6 +2297,17 @@ static int ssl_tls13_generate_and_write_key_share(mbedtls_ssl_context *ssl,
+         }
+     } else
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED */
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    if (mbedtls_ssl_tls13_named_group_is_hybrid(named_group)) {
++        ret = mbedtls_ssl_tls13_hybrid_write_server_share(
++            ssl, named_group, buf, end, out_len);
++        if (ret != 0) {
++            MBEDTLS_SSL_DEBUG_RET(
++                1, "mbedtls_ssl_tls13_hybrid_write_server_share", ret);
++            return ret;
++        }
++    } else
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+     if (0 /* Other kinds of KEMs */) {
+     } else {
+         ((void) ssl);
+diff --git a/library/version_features.c b/library/version_features.c
+index 31d92ec..d23ad47 100644
+--- a/library/version_features.c
++++ b/library/version_features.c
+@@ -501,6 +501,9 @@ static const char * const features[] = {
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED)
+     "SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED", //no-check-names
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED */
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    "SSL_TLS1_3_HYBRID_MLKEM", //no-check-names
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED)
+     "SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED", //no-check-names
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED */
+diff --git a/programs/ssl/ssl_test_lib.c b/programs/ssl/ssl_test_lib.c
+index 17d36b7..f794a89 100644
+--- a/programs/ssl/ssl_test_lib.c
++++ b/programs/ssl/ssl_test_lib.c
+@@ -571,6 +571,23 @@ static const struct {
+     { MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE8192, "ffdhe8192", 0 },
+ #endif /* PSA_WANT_DH_RFC7919_8192 */
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED && PSA_WANT_ALG_FFDH */
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++#if defined(PSA_WANT_ECC_MONTGOMERY_255)
++    { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, "x25519mlkem768", 1 },
++#else
++    { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, "x25519mlkem768", 0 },
++#endif
++#if defined(PSA_WANT_ECC_SECP_R1_256)
++    { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1MLKEM768, "secp256r1mlkem768", 1 },
++#else
++    { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1MLKEM768, "secp256r1mlkem768", 0 },
++#endif
++#if defined(PSA_WANT_ECC_SECP_R1_384)
++    { MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1MLKEM1024, "secp384r1mlkem1024", 1 },
++#else
++    { MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1MLKEM1024, "secp384r1mlkem1024", 0 },
++#endif
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
+     { 0, NULL, 0 },
+ };
+ 
+diff --git a/programs/test/query_config.c b/programs/test/query_config.c
+index 91a0979..c620f10 100644
+--- a/programs/test/query_config.c
++++ b/programs/test/query_config.c
+@@ -1412,6 +1412,14 @@ int query_config(const char *config)
+     }
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    if( strcmp( "MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM", config ) == 0 )
++    {
++        MACRO_EXPANSION_TO_STR( MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM );
++        return( 0 );
++    }
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
++
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED)
+     if( strcmp( "MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED", config ) == 0 )
+     {
+@@ -4230,6 +4238,10 @@ void list_config(void)
+     OUTPUT_MACRO_NAME_VALUE(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED);
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    OUTPUT_MACRO_NAME_VALUE(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM);
++#endif /* MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM */
++
+ #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED)
+     OUTPUT_MACRO_NAME_VALUE(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED);
+ #endif /* MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED */
+diff --git a/tests/ssl-opt.sh b/tests/ssl-opt.sh
+index 50afd5c..313b41a 100755
+--- a/tests/ssl-opt.sh
++++ b/tests/ssl-opt.sh
+@@ -13648,6 +13648,7 @@ requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+ requires_ciphersuite_enabled TLS1-3-CHACHA20-POLY1305-SHA256
+ requires_any_configs_enabled "PSA_WANT_ECC_MONTGOMERY_255"
+ requires_any_configs_enabled "PSA_WANT_ECC_SECP_R1_256"
++requires_config_disabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
+ run_test    "TLS 1.3: Default" \
+             "$P_SRV allow_sha1=0 debug_level=3 crt_file=$DATA_FILES_PATH/server5.crt key_file=$DATA_FILES_PATH/server5.key force_version=tls13" \
+             "$P_CLI allow_sha1=0" \
+@@ -13657,6 +13658,107 @@ run_test    "TLS 1.3: Default" \
+             -s "ECDH/FFDH group: " \
+             -s "selected signature algorithm ecdsa_secp256r1_sha256"
+ 
++# With MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM, the default group is X25519MLKEM768.
++requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
++requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
++requires_config_enabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++requires_ciphersuite_enabled TLS1-3-CHACHA20-POLY1305-SHA256
++requires_any_configs_enabled "PSA_WANT_ECC_MONTGOMERY_255"
++requires_any_configs_enabled "PSA_WANT_ECC_SECP_R1_256"
++run_test    "TLS 1.3: Default, hybrid ML-KEM" \
++            "$P_SRV allow_sha1=0 debug_level=3 crt_file=$DATA_FILES_PATH/server5.crt key_file=$DATA_FILES_PATH/server5.key force_version=tls13" \
++            "$P_CLI allow_sha1=0" \
++            0 \
++            -s "Protocol is TLSv1.3" \
++            -s "Ciphersuite is TLS1-3-CHACHA20-POLY1305-SHA256" \
++            -s "hybrid group: x25519mlkem768 (11ec)" \
++            -s "selected signature algorithm ecdsa_secp256r1_sha256"
++
++# Hybrid ML-KEM key exchange (draft-ietf-tls-ecdhe-mlkem)
++
++# OpenSSL 3.5 is the first release with these groups.
++requires_openssl_mlkem() {
++    requires_openssl_next
++    if [ "$OPENSSL_NEXT_AVAILABLE" = "YES" ] &&
++       ! $OPENSSL_NEXT list -kem-algorithms 2>/dev/null | grep -q X25519MLKEM768; then
++        SKIP_NEXT="YES"
++    fi
++}
++
++for hybrid in x25519mlkem768:X25519MLKEM768:11ec:MONTGOMERY_255 \
++              secp256r1mlkem768:SecP256r1MLKEM768:11eb:SECP_R1_256 \
++              secp384r1mlkem1024:SecP384r1MLKEM1024:11ed:SECP_R1_384; do
++    IFS=: read -r h_name h_ossl h_id h_curve <<EOF_HYBRID
++$hybrid
++EOF_HYBRID
++
++    requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++    requires_any_configs_enabled "PSA_WANT_ECC_$h_curve"
++    run_test    "TLS 1.3 m->m: hybrid $h_name" \
++                "$P_SRV debug_level=2 force_version=tls13 groups=$h_name" \
++                "$P_CLI debug_level=3 force_version=tls13 groups=$h_name" \
++                0 \
++                -c "hybrid key share: $h_name" \
++                -s "hybrid group: $h_name ($h_id)" \
++                -c "Protocol is TLSv1.3" \
++                -S "=> write hello retry request"
++
++    requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++    requires_any_configs_enabled "PSA_WANT_ECC_$h_curve"
++    requires_any_configs_enabled "PSA_WANT_ECC_SECP_R1_256"
++    run_test    "TLS 1.3 m->m: HRR secp256r1 -> hybrid $h_name" \
++                "$P_SRV debug_level=2 force_version=tls13 groups=$h_name" \
++                "$P_CLI debug_level=3 force_version=tls13 groups=secp256r1,$h_name" \
++                0 \
++                -s "=> write hello retry request" \
++                -s "hybrid group: $h_name ($h_id)" \
++                -c "hybrid key share: $h_name" \
++                -c "Protocol is TLSv1.3"
++
++    requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++    requires_any_configs_enabled "PSA_WANT_ECC_$h_curve"
++    requires_any_configs_enabled "PSA_WANT_ECC_SECP_R1_256"
++    run_test    "TLS 1.3 m->m: HRR hybrid $h_name -> secp256r1" \
++                "$P_SRV debug_level=2 force_version=tls13 groups=secp256r1" \
++                "$P_CLI debug_level=3 force_version=tls13 groups=$h_name,secp256r1" \
++                0 \
++                -s "=> write hello retry request" \
++                -c "hybrid key share: $h_name" \
++                -c "Protocol is TLSv1.3"
++
++    requires_openssl_mlkem
++    requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++    requires_any_configs_enabled "PSA_WANT_ECC_$h_curve"
++    run_test    "TLS 1.3 m->O: hybrid $h_name" \
++                "$O_NEXT_SRV -tls1_3 -groups $h_ossl" \
++                "$P_CLI debug_level=3 force_version=tls13 groups=$h_name" \
++                0 \
++                -c "hybrid key share: $h_name" \
++                -c "Protocol is TLSv1.3" \
++                -c "HTTP/1.0 200 ok"
++
++    requires_openssl_mlkem
++    requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
++    requires_config_enabled MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM
++    requires_any_configs_enabled "PSA_WANT_ECC_$h_curve"
++    run_test    "TLS 1.3 O->m: hybrid $h_name" \
++                "$P_SRV debug_level=2 force_version=tls13 groups=$h_name" \
++                "$O_NEXT_CLI -tls1_3 -groups $h_ossl" \
++                0 \
++                -s "hybrid group: $h_name ($h_id)" \
++                -s "Protocol is TLSv1.3" \
++                -c "Negotiated TLS1.3 group: $h_ossl"
++done
++
+ requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_2
+ requires_config_enabled MBEDTLS_SSL_PROTO_TLS1_3
+ requires_config_enabled MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+diff --git a/tests/suites/test_suite_ssl.function b/tests/suites/test_suite_ssl.function
+index f21b4d2..ffa969e 100644
+--- a/tests/suites/test_suite_ssl.function
++++ b/tests/suites/test_suite_ssl.function
+@@ -9303,8 +9303,14 @@ void tls13_record_boundary_alignment(int endpoint, int handshake_message)
+     }
+ #endif
+ 
++#if defined(MBEDTLS_SSL_TLS1_3_HYBRID_MLKEM)
++    /* A hybrid ML-KEM key share alone is over 1 KiB. */
++    TEST_EQUAL(mbedtls_test_mock_socket_connect(&(client_ep.socket),
++                                                &(server_ep.socket), 4096), 0);
++#else
+     TEST_EQUAL(mbedtls_test_mock_socket_connect(&(client_ep.socket),
+                                                 &(server_ep.socket), 1024), 0);
++#endif
+ 
+     TEST_EQUAL(mbedtls_test_move_handshake_to_state(
+                    ssl_ctx, peer_ssl_ctx, target_state), 0);

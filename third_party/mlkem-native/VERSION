@@ -1,0 +1,4 @@
+mlkem-native v2.1.0
+https://github.com/pq-code-package/mlkem-native
+commit 4d69d6b0358e678e3a694ea1bb8404a41770f68e
+Only the mlkem/ directory is vendored, unmodified. Licence: Apache-2.0 OR ISC OR MIT.
