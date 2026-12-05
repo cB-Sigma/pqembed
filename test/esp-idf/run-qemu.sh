@@ -28,12 +28,17 @@ sleep 1
 cp "$flash" "$work/flash.bin"   # QEMU writes to the image
 timeout 300 "$qemu" -nographic -machine esp32 -m 4M \
     -drive file="$work/flash.bin",if=mtd,format=raw \
-    -nic user,model=open_eth -serial file:"$work/serial.log" -monitor none > /dev/null 2>&1 &
+    -nic user,model=open_eth -serial file:"$work/serial.log" -monitor none > "$work/qemu.log" 2>&1 &
 qpid=$!
 until grep -q "PQEMBED_RESULT" "$work/serial.log" 2>/dev/null || ! kill -0 $qpid 2>/dev/null; do
     sleep 1
 done
 kill $qpid 2>/dev/null
 
+if [ ! -s "$work/serial.log" ]; then
+    echo "QEMU produced no output:" >&2
+    cat "$work/qemu.log" >&2
+    exit 1
+fi
 grep -E "pqembed:|^group|^X25519|^P-256|^SecP|^esp-tls|PQEMBED_RESULT|Guru|abort" "$work/serial.log"
 grep -q "PQEMBED_RESULT PASS" "$work/serial.log"

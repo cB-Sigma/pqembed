@@ -29,7 +29,7 @@ the field when that happens.
 |---|---|
 | Mbed TLS 3.6 LTS (patch) | Works. Tested as below. |
 | ESP-IDF 5.x (ESP32 family) | Works. Tested on an emulated ESP32 (QEMU). |
-| Zephyr module | Next |
+| Zephyr 4.3 (module) | Works. Tested on native_sim. 3.7 LTS ships the same Mbed TLS but is not tested yet. |
 | Mbed TLS 4.x | Next |
 | ML-DSA certificates | After v1 |
 
@@ -95,6 +95,29 @@ esp-tls, and so esp_http_client and MQTT, then offer X25519MLKEM768 first with
 no code changes: CI checks this by connecting with an unconfigured esp-tls to a
 server that accepts nothing else. See `examples/esp-idf/hybrid_client` for a complete project.
 
+## Use with Zephyr
+
+For Zephyr releases that use Mbed TLS 3.6 (4.3, and 3.7 LTS). Add pqembed to
+your west manifest (or pass it with `-DZEPHYR_EXTRA_MODULES=path/to/pqembed`),
+patch the workspace's Mbed TLS once:
+
+```sh
+path/to/pqembed/scripts/patch-mbedtls.sh modules/crypto/mbedtls
+```
+
+and enable it in `prj.conf`, next to TLS 1.3:
+
+```
+CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
+CONFIG_MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED=y
+CONFIG_PQEMBED_TLS_HYBRID_MLKEM=y
+```
+
+Zephyr's TLS sockets (`IPPROTO_TLS_1_3`) then offer X25519MLKEM768 first with
+no code changes; CI checks this against a server that accepts nothing else.
+If the module is enabled but Mbed TLS is not patched, the build stops and says
+which command to run. See `examples/zephyr/hybrid_client`.
+
 ## Use with Mbed TLS 3.6
 
 ```sh
@@ -139,6 +162,9 @@ Every push runs, in CI:
   Espressif's QEMU, where it completes verified handshakes with OpenSSL 3.5
   for X25519, X25519MLKEM768, P-256 and SecP256r1MLKEM768, and connects with
   default esp-tls settings to a server that accepts only X25519MLKEM768.
+- **Zephyr**: the example is built with Zephyr 4.3 for native_sim and makes
+  the same handshakes, plus a default Zephyr TLS socket against a server that
+  accepts only X25519MLKEM768.
 - **Interop** (`test/interop/run.sh`): patched Mbed TLS as client and as server
   against Go's `crypto/tls` and OpenSSL 3.5, for every group each supports,
   plus HelloRetryRequest and default settings. A test passes only if the
@@ -155,6 +181,8 @@ mbedtls/3rdparty/            how Mbed TLS builds pqembed (CMake and make)
 scripts/patch-mbedtls.sh     applies the patch and copies pqembed into the tree
 scripts/make-idf-component.sh  makes the ESP-IDF mbedtls component
 examples/esp-idf/            ESP32 example
+examples/zephyr/             Zephyr example
+zephyr/                      Zephyr module (module.yml, CMake, Kconfig)
 test/                        cross-checks, interop and QEMU tests
 ```
 

@@ -1,0 +1,19 @@
+# pqembed: hybrid post-quantum key exchange for Mbed TLS (TLS 1.3)
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+config PQEMBED_TLS_HYBRID_MLKEM
+	bool "Hybrid post-quantum TLS 1.3 key exchange (X25519MLKEM768)"
+	depends on MBEDTLS_BUILTIN
+	depends on MBEDTLS_SSL_PROTO_TLS1_3
+	depends on MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED || \
+		   MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
+	depends on PSA_WANT_ALG_ECDH
+	help
+	  Adds the hybrid ML-KEM key exchange groups X25519MLKEM768,
+	  SecP256r1MLKEM768 and SecP384r1MLKEM1024 (draft-ietf-tls-ecdhe-mlkem)
+	  to Mbed TLS, and offers X25519MLKEM768 first by default. Servers
+	  without it answer with a HelloRetryRequest and the handshake falls
+	  back to a classical group.
+
+	  The Mbed TLS module must be patched first:
+	  scripts/patch-mbedtls.sh <workspace>/modules/crypto/mbedtls

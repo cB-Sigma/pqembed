@@ -172,7 +172,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Espressif QEMU
         run: |
-          sudo apt-get install -y -q libslirp0
+          sudo apt-get update -q
+          sudo apt-get install -y -q libslirp0 libsdl2-2.0-0 libpixman-1-0 libgcrypt20
           curl -sSfL "$QEMU_URL" | tar -xJ
       - uses: actions/download-artifact@v4
         with:
@@ -186,3 +187,35 @@ jobs:
           chmod +x openssl/bin/openssl
           export LD_LIBRARY_PATH=$PWD/openssl/lib
           test/esp-idf/run-qemu.sh flash.bin qemu/bin/qemu-system-xtensa openssl/bin/openssl
+
+  zephyr:
+    name: Zephyr 4.3 (native_sim) vs OpenSSL 3.5
+    needs: [openssl]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pqembed
+      - name: Zephyr workspace
+        run: |
+          sudo apt-get install -y -q device-tree-compiler
+          pip install -q west
+          west init -m https://github.com/zephyrproject-rtos/zephyr --mr v4.3.2 zws
+          cd zws
+          west update mbedtls
+          pip install -q -r zephyr/scripts/requirements-base.txt
+      - name: Patch Mbed TLS and build
+        run: |
+          pqembed/scripts/patch-mbedtls.sh zws/modules/crypto/mbedtls
+          cd zws
+          ZEPHYR_TOOLCHAIN_VARIANT=host west build -b native_sim/native/64 -d ../zbuild \
+            ../pqembed/examples/zephyr/hybrid_client -- -DZEPHYR_EXTRA_MODULES=$GITHUB_WORKSPACE/pqembed
+      - uses: actions/download-artifact@v4
+        with:
+          name: openssl
+          path: openssl
+      - name: Handshakes from Zephyr
+        run: |
+          chmod +x openssl/bin/openssl
+          export LD_LIBRARY_PATH=$PWD/openssl/lib
+          pqembed/test/zephyr/run-native-sim.sh zbuild/zephyr/zephyr.exe openssl/bin/openssl
